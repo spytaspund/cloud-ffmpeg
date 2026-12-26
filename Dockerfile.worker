@@ -8,6 +8,7 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY config.py .
+COPY config.py storage.py ./
+COPY worker ./worker
 
-CMD ["sleep", "infinity"]
+CMD ["python", "-m", "worker.worker"]
