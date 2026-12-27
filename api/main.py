@@ -92,7 +92,7 @@ async def transcode(request: Request, req: TranscodeRequest, key: dict = Depends
         if key["used"] >= key["quota"]:
             raise HTTPException(status_code = 429, detail = "Quota exceeded")
 
-        short_token = secrets.token_urlsafe(8)
+        short_token = secrets.token_hex(6)
         job_id = await conn.fetchval(
             "INSERT INTO jobs (key_id, cache_key, short_token, video_url, audio_url, preset, overrides, status) "
             "VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, 'queued') RETURNING id",
@@ -144,7 +144,7 @@ async def usage(key: dict = Depends(require_api_key)):
     )
 
 # короткие ссылки на видео
-@app.get("/v/{token}")
+@app.api_route("/v/{token}", methods=["GET", "HEAD"])
 async def stream_video(token: str, request: Request):
     async with app.state.db.acquire() as conn:
         object_key = await conn.fetchval(
@@ -164,6 +164,7 @@ async def stream_video(token: str, request: Request):
     headers = {
         "Accept-Ranges": "bytes",
         "Content-Length": str(obj["ContentLength"]),
+        "Content-Disposition": 'inline; filename="video.mp4"',
     }
     if "ContentRange" in obj:
         headers["Content-Range"] = obj["ContentRange"]

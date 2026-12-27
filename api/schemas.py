@@ -19,7 +19,6 @@ class JobResponse(BaseModel):
     status: str
     cache_hit: bool = False
     download_url: str | None = None
-    short_url: str | None = None
     processing_ms: int | None = None
     error_message: str | None = None
 

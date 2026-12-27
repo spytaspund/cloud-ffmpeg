@@ -64,17 +64,22 @@ def build_ffmpeg_cmd(video_url: str, audio_url: str | None, preset: str, overrid
     else:
         cmd += ["-map", "0:v:0", "-map", "0:a:0?"]
 
+    legacy_video_flags = ["-refs", "1", "-bf", "0", "-g", "30"] if preset == "legacy" else []
+    legacy_audio_flags = ["-profile:a", "aac_low", "-ar", "44100", "-brand", "mp42"] if preset == "legacy" else []
+
     cmd += [
         "-t", "300",
         "-c:v", "libx264",
         "-profile:v", cfg["h264_profile"],
         "-level", cfg["h264_level"],
         "-pix_fmt", "yuv420p",
+        *legacy_video_flags,
         "-vf", f"scale='min({cfg['max_width']},iw)':-2,fps={cfg['fps']}",
         "-b:v", f"{cfg['video_bitrate']}k",
         "-maxrate", f"{cfg['video_bitrate']}k",
         "-bufsize", f"{cfg['video_bitrate'] * 2}k",
         "-c:a", "aac", "-b:a", f"{cfg['audio_bitrate']}k", "-ac", "2",
+        *legacy_audio_flags,
         "-movflags", "+faststart",
         "-fs", "100M",
         output_path,
