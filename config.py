@@ -9,5 +9,7 @@ class Settings(BaseSettings):
     s3_access_key: str
     s3_secret_key: str
     s3_bucket: str = "videos"
+    url_signing_secret: str = "dev-change-me-secret"
+    signed_url_ttl_seconds: int = 3600
 
 settings = Settings()  # type: ignore[call-arg]

@@ -6,9 +6,12 @@ from contextlib import asynccontextmanager
 from storage import ensure_bucket, get_s3_client
 from config import settings
 import secrets
-import hashlib
 import json
 import asyncpg
+import hashlib
+import hmac
+import time
+from fastapi import Query
 import redis.asyncio as aioredis
 
 @asynccontextmanager
@@ -27,13 +30,34 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan = lifespan)
 QUEUE_NAME = "transcode_jobs"
 
-def make_cache_key(req: TranscodeRequest):
-    overrides_json = json.dumps(req.overrides.model_dump(), sort_keys = True) if req.overrides else ""
-    raw = f"{req.video_url}|{req.audio_url or ''}|{req.preset}|{overrides_json}"
+def make_cache_key(req: TranscodeRequest, preset: str) -> str:
+    overrides_json = json.dumps(req.overrides.model_dump(), sort_keys=True) if req.overrides else ""
+    raw = f"{req.video_url}|{req.audio_url or ''}|{preset}|{overrides_json}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
-def make_short_url(request: Request, token: str) -> str:
-    return f"{str(request.base_url).rstrip('/')}/v/{token}"
+def make_signed_url(base_url: str, token: str, user_agent: str, ttl: int | None = None) -> str:
+    exp = int(time.time()) + (ttl or settings.signed_url_ttl_seconds)
+    msg = f"{token}:{exp}:{user_agent}".encode("utf-8")
+    sig = hmac.new(settings.url_signing_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:16]
+    return f"{base_url}/v/{token}?exp={exp}&sig={sig}"
+
+
+def verify_signed_url(token: str, exp: int, sig: str, user_agent: str) -> None:
+    if exp < int(time.time()):
+        raise HTTPException(status_code=403, detail="Link expired")
+    msg = f"{token}:{exp}:{user_agent}".encode("utf-8")
+    expected = hmac.new(settings.url_signing_secret.encode("utf-8"), msg, hashlib.sha256).hexdigest()[:16]
+    if not hmac.compare_digest(expected, sig):
+        raise HTTPException(status_code=403, detail="Invalid signature")
+
+
+def preset_by_useragent(user_agent: str) -> str:
+    ua = (user_agent or "").lower()
+    if any(k in ua for k in ("iphone os 2_", "iphone os 3_", "iphone os 4_", "cpu os 3_", "cpu os 4_", "ipod")):
+        return "legacy"
+    if any(k in ua for k in ("android 2.", "android 3.", "android 4.", "symbian", "blackberry", "playstation portable")):
+        return "lowend"
+    return "web"
 
 @app.get("/health")
 async def health():
@@ -65,8 +89,12 @@ async def transcode(request: Request, req: TranscodeRequest, key: dict = Depends
     if audio_url:
         validate_public_url(audio_url)
 
-    cache_key = make_cache_key(req)
+    user_agent = request.headers.get("user-agent", "")
+    resolved_preset = preset_by_useragent(user_agent) if req.preset == "auto" else req.preset
+
+    cache_key = make_cache_key(req, resolved_preset)
     overrides_json = json.dumps(req.overrides.model_dump()) if req.overrides else None
+    base_url = str(request.base_url).rstrip("/")
 
     async with app.state.db.acquire() as conn:
         cached = await conn.fetchrow(
@@ -85,7 +113,7 @@ async def transcode(request: Request, req: TranscodeRequest, key: dict = Depends
                 job_id=cached["id"],
                 status="done",
                 cache_hit=True,
-                download_url=make_short_url(request, cached["short_token"]),
+                download_url=make_signed_url(base_url, cached["short_token"], user_agent),
                 processing_ms=cached["processing_ms"],
             )
     
@@ -101,7 +129,7 @@ async def transcode(request: Request, req: TranscodeRequest, key: dict = Depends
             short_token,
             video_url,
             audio_url,
-            req.preset,
+            resolved_preset,
             overrides_json,
         )
 
@@ -119,11 +147,16 @@ async def get_job(request: Request, job_id: int, key: dict = Depends(require_api
     if not row or row["key_id"] != key["id"]:
         raise HTTPException(status_code = 404, detail = "Job not found")
 
-    url = make_short_url(request, row["short_token"]) if row["status"] == "done" and row["short_token"] else None
+    download_url = None
+    if row["status"] == "done" and row["short_token"]:
+        base_url = str(request.base_url).rstrip("/")
+        user_agent = request.headers.get("user-agent", "")
+        download_url = make_signed_url(base_url, row["short_token"], user_agent)
+
     return JobResponse(
         job_id=row["id"],
         status=row["status"],
-        download_url=url,
+        download_url=download_url,
         processing_ms=row["processing_ms"],
         error_message=row["error_message"],
     )
@@ -145,7 +178,15 @@ async def usage(key: dict = Depends(require_api_key)):
 
 # короткие ссылки на видео
 @app.api_route("/v/{token}", methods=["GET", "HEAD"])
-async def stream_video(token: str, request: Request):
+async def stream_video(
+    token: str,
+    request: Request,
+    exp: int = Query(...),
+    sig: str = Query(...),
+):
+    user_agent = request.headers.get("user-agent", "")
+    verify_signed_url(token, exp, sig, user_agent)
+
     async with app.state.db.acquire() as conn:
         object_key = await conn.fetchval(
             "SELECT object_key FROM jobs WHERE short_token = $1 AND status = 'done'",

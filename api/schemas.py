@@ -11,7 +11,7 @@ class TranscodeOverrides(BaseModel):
 class TranscodeRequest(BaseModel):
     video_url: HttpUrl
     audio_url: HttpUrl | None = None
-    preset: Literal["legacy", "lowend", "web"] = "web"
+    preset: Literal["auto", "legacy", "lowend", "web"] = "auto"
     overrides: TranscodeOverrides | None = None
 
 class JobResponse(BaseModel):
